@@ -18,12 +18,12 @@
     var limit = Math.min(1, 8192 / frameWidth, 8192 / frameHeight, Math.sqrt(32000000 / (frameWidth * frameHeight)));
     frameWidth = Math.max(1, Math.round(frameWidth * limit));
     frameHeight = Math.max(1, Math.round(frameHeight * limit));
-    var scale = padded ? limit : Math.min(frameWidth / width, frameHeight / height);
-    var contentWidth = width * scale;
-    var contentHeight = height * scale;
+    var scale = Math.min(padded ? limit : Infinity, frameWidth / width, frameHeight / height);
+    var contentWidth = Math.max(1, Math.min(frameWidth, Math.round(width * scale)));
+    var contentHeight = Math.max(1, Math.min(frameHeight, Math.round(height * scale)));
     return {
       width: frameWidth, height: frameHeight,
-      left: (frameWidth - contentWidth) / 2, top: (frameHeight - contentHeight) / 2,
+      left: Math.floor((frameWidth - contentWidth) / 2), top: Math.floor((frameHeight - contentHeight) / 2),
       contentWidth: contentWidth, contentHeight: contentHeight, padded: padded
     };
   }
@@ -39,11 +39,12 @@
     var sides = marginSides(margin);
     margin = Math.max(sides.x, sides.y);
     if (values.AspectRatio !== ORIGINAL) {
-      if (!margin || !(width >= 1 && height >= 1)) return { parameters: values, frame: null };
+      if (!(width >= 1 && height >= 1)) return { parameters: values, frame: null };
       var fixed = ratioValue(values.AspectRatio);
       var outerWidth = width * (1 + 2 * sides.x);
       var outerHeight = height * (1 + 2 * sides.y);
       if (!fixed) return { parameters: values, frame: null };
+      if (!margin && Math.abs(Math.log(fixed / (width / height))) < 0.001) return { parameters: values, frame: null };
       return { parameters: values, frame: fitFrame(width, height, Math.max(outerWidth, outerHeight * fixed), Math.max(outerWidth, outerHeight * fixed) / fixed, margin > 0) };
     }
     delete values.AspectRatio;
@@ -69,7 +70,7 @@
       return { parameters: values, frame: margin ? fitFrame(width, height, paddedWidth, paddedHeight, margin > 0) : null };
     }
     values.AspectRatio = best;
-    if (distance < 0.005 && !margin) return { parameters: values, frame: null };
+    if (distance < 0.001 && !margin) return { parameters: values, frame: null };
     var ratio = ratioValue(best);
     var frameWidth = Math.max(paddedWidth, paddedHeight * ratio);
     return { parameters: values, frame: fitFrame(width, height, frameWidth, frameWidth / ratio, margin > 0) };
@@ -80,11 +81,11 @@
     if (Math.abs(Math.log((width / height) / (frame.width / frame.height))) > 0.02) {
       throw new Error("平台返回比例与提交比例不符，无法安全裁回原选区。已保留结果，未自动拉伸回贴。");
     }
-    var scale = Math.min(width / frame.width, height / frame.height);
+    var scaleX = width / frame.width;
+    var scaleY = height / frame.height;
     return {
-      left: (width - frame.width * scale) / 2 + frame.left * scale,
-      top: (height - frame.height * scale) / 2 + frame.top * scale,
-      width: frame.contentWidth * scale, height: frame.contentHeight * scale
+      left: frame.left * scaleX, top: frame.top * scaleY,
+      width: frame.contentWidth * scaleX, height: frame.contentHeight * scaleY
     };
   }
 

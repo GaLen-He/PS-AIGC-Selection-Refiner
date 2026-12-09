@@ -10,24 +10,28 @@
     <script src="js/layer-plan.js"></script>
     <script src="js/result-cleanup.js"></script>
     <script src="js/selection-frame.js"></script>
+    <script src="js/image-align.js"></script>
     <script src="js/task-progress.js"></script>
+    <script src="js/ime-guard.js"></script>
+    <script src="js/favorites.js"></script>
     <script src="js/main.js"></script>
   </head>
   <body>
     <main class="panel">
       <header>
         <h1>AIGC选区提交/整图分层</h1>
-        <p>0.5.31</p>
+        <p>0.5.39</p>
       </header>
 
       <button id="taskProgressButton" class="secondary compact" type="button" aria-controls="taskProgressOverlay" aria-expanded="false">任务列表（0/20）</button>
       <div class="connectionBar">
         <span id="connectionState" role="status">未连接</span>
-        <button id="connectionSettingsButton" class="secondary compact" type="button" aria-controls="connectionOverlay" aria-expanded="false">连接设置</button>
+        <button id="connectionSettingsButton" class="secondary compact" type="button" aria-controls="connectionOverlay" aria-expanded="false">设置</button>
       </div>
       <div id="connectionOverlay" class="connectionOverlay" hidden>
       <section class="card connectionCard" role="dialog" aria-modal="true" aria-labelledby="connectionTitle">
-        <div class="connectionHeader"><h2 id="connectionTitle">连接设置</h2><button id="closeConnectionButton" class="secondary compact" type="button" aria-label="关闭连接设置">✕</button></div>
+        <div class="connectionHeader"><h2 id="connectionTitle">设置</h2><button id="closeConnectionButton" class="secondary compact" type="button" aria-label="关闭设置">✕</button></div>
+        <h3 class="settingsSection">平台连接</h3>
         <label>
           供应商 URL
           <input id="platformUrl" type="text" value="https://ai-gateway.kurogames.com" spellcheck="false" />
@@ -38,6 +42,14 @@
         </label>
         <button id="connectButton" class="primary" type="button">保存并连接</button>
         <p>仅保存在本机，重开插件自动连接。</p>
+        <h3 class="settingsSection">收藏夹位置</h3>
+        <input id="favoritesDir" type="text" spellcheck="false" title="粘贴完整文件夹路径后按回车；可放到网盘同步目录方便备份" />
+        <div class="settingsButtons">
+          <button id="browseFavoritesDirButton" class="secondary compact" type="button">选择文件夹…</button>
+          <button id="openFavoritesDirButton" class="secondary compact" type="button">打开</button>
+          <button id="resetFavoritesDirButton" class="secondary compact" type="button">恢复默认</button>
+        </div>
+        <div id="favoritesDirStatus" class="status" role="status" hidden></div>
       </section>
       </div>
 
@@ -47,14 +59,20 @@
           <select id="modelSelect"></select>
         </label>
         <p id="modelDescription" class="muted"></p>
-        <div id="parametersPanel" class="parameters" hidden></div>
+        <details id="parametersBox" class="layerBox parametersBox" hidden>
+          <summary>生成参数 <span id="parametersSummary"></span></summary>
+          <div id="parametersPanel" class="parameters" hidden></div>
+        </details>
         <section id="referenceBox" class="referenceBox" tabindex="0" aria-label="选区细化参考图，鼠标移入后按 Ctrl+V 粘贴图片" title="鼠标放在此处，Ctrl+V 粘贴参考图">
           <div class="referenceHeader">
-            <span>参考图 <span id="referenceCount">（1张）</span></span>
-            <button id="addReferenceButton" class="secondary compact" type="button" title="添加 PNG / JPG / WebP，单张不超过 20 MB；点击提交时才上传">＋ 添加参考图</button>
+            <span>参考图 <span id="referenceCount">（1/8张）</span></span>
+            <span class="referenceButtons">
+              <button id="favoritesButton" class="secondary compact" type="button" aria-controls="favoritesOverlay" aria-expanded="false" title="收藏或快速填充常用提示词和参考图">★ 收藏</button>
+              <button id="addReferenceButton" class="secondary compact" type="button" title="添加 PNG / JPG / WebP，单张不超过 20 MB；最多 8 张（含图1选区）">＋ 添加参考图</button>
+            </span>
             <input id="referenceFileInput" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" multiple hidden />
           </div>
-          <div class="selectionReference"><strong>图1 · PS 选区</strong><span>Ctrl+V 添加参考图</span></div>
+          <div class="selectionReference"><strong>图1 · PS 选区</strong><span id="referenceHint">Ctrl+V 添加 · 拖动排序</span></div>
           <div id="referenceList" class="referenceList" aria-label="额外参考图" hidden></div>
           <div id="referenceStatus" class="status" role="status" hidden></div>
         </section>
@@ -62,10 +80,16 @@
           提示词
           <textarea id="prompt" rows="5" placeholder="例如：保持图1构图，参考图2材质、图3光影。额外参考图仅用于选区细化。"></textarea>
         </label>
-        <label class="parameterField checkboxField" title="提交时补约 8% 灰边（全图或贴边选区也可用），贴回前裁掉，角落水印随补边去掉；不勾选则不补边">
-          留边防水印（贴回自动裁掉）
-          <input id="watermarkMargin" type="checkbox" checked />
-        </label>
+        <div class="checkboxRow">
+          <label class="parameterField checkboxField" title="提交时补约 8% 灰边（全图或贴边选区也可用），贴回前裁掉，角落水印随补边去掉；不勾选则不补边">
+            留边防水印
+            <input id="watermarkMargin" type="checkbox" checked />
+          </label>
+          <label class="parameterField checkboxField" title="勾选：回贴图层建在当前所选图层上方；不勾选：建在最上方（画板内则在画板顶部）">
+            建在所选图层上方
+            <input id="aboveSelectedLayer" type="checkbox" />
+          </label>
+        </div>
         <label class="parameterField">
           留边方向
           <select id="watermarkAxis">
@@ -106,7 +130,15 @@
       </section>
 
       <button id="recoverTasksButton" class="secondary compact" type="button" hidden title="继续查询或取回已提交的任务，不会重新生图">继续取回</button>
-      <div id="status" class="status">点击「连接设置」配置平台。</div>
+      <div id="status" class="status">点击「设置」配置平台。</div>
+      <div id="favoritesOverlay" class="taskProgressOverlay" hidden>
+        <section class="taskProgressPanel" role="dialog" aria-modal="true" aria-labelledby="favoritesTitle">
+          <div class="connectionHeader"><h2 id="favoritesTitle">收藏夹</h2><button id="closeFavoritesButton" class="secondary compact" type="button" aria-label="关闭收藏夹">✕</button></div>
+          <div class="taskToolbar"><button id="saveFavoriteButton" class="secondary compact" type="button">＋ 收藏当前提示词和参考图</button></div>
+          <div id="favoritesNotice" class="status" role="status" hidden></div>
+          <div id="favoritesList" class="taskProgressList favoritesList"></div>
+        </section>
+      </div>
       <div id="taskProgressOverlay" class="taskProgressOverlay" hidden>
         <section class="taskProgressPanel" role="dialog" aria-modal="true" aria-labelledby="taskProgressSummary">
           <div class="connectionHeader"><h2 id="taskProgressSummary">任务进度</h2><button id="closeTaskProgressButton" class="secondary compact" type="button" aria-label="关闭任务列表">✕</button></div>

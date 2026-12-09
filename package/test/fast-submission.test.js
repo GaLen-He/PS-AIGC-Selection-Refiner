@@ -244,3 +244,24 @@ test('changed helper session stops before encoding or uploading a snapshot and c
   assert.ok(deleted.some(filename => filename.endsWith('.rgba')));
   assert.ok(deleted.some(filename => filename.endsWith('.png')));
 });
+
+test('above-selected reservation moves the slot before the selected layer inside its group', () => {
+  const current = hostHarness();
+  const inner = { id: 30, typename: 'LayerSet', parent: current.board };
+  const picked = { id: 7, typename: 'ArtLayer', parent: inner };
+  current.source.activeLayer = picked;
+  const moves = [];
+  const add = current.board.artLayers.add;
+  current.board.artLayers.add = () => {
+    const layer = add();
+    layer.move = (anchor, placement) => { moves.push([anchor.id, placement]); layer.parent = anchor.parent; };
+    return layer;
+  };
+  current.host.ElementPlacement = { PLACEBEFORE: 'before' };
+  current.context.reservation.aboveSelected = true;
+  const result = JSON.parse(current.host.AIGCSelectionRefiner.exportSelection(current.context));
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(moves, [[7, 'before']]);
+  assert.equal(result.data.slot.parentId, 30);
+  assert.equal(result.data.slot.anchored, true);
+});

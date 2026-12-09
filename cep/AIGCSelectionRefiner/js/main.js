@@ -16,6 +16,11 @@ var selectionJobs = 0;
 var selectionCounter = 0;
 var referenceImages = [];
 var referenceLoading = false;
+var MAX_REFERENCE_TOTAL = 8;
+var referenceDragIndex = -1;
+var favoritesDirSetting = "";
+var favoritesStoreCache = null;
+var favoriteDragId = null;
 var layerBusy = false;
 var lastLayerRun = null;
 var hostQueue = Promise.resolve();
@@ -26,6 +31,7 @@ var GUIDE_COLORS = ["#ff4d4f", "#40a9ff", "#73d13d", "#ffc53d", "#b37feb", "#36c
 var GUIDE_MAX_SIZE = 768;
 var guide = { docId: null, docName: "", source: null, image: null, width: 0, height: 0, masks: {}, tool: "brush", last: null, painting: false };
 var imeCompositionActive = false;
+var imeGuard = null;
 var resumingTasks = {};
 var volatilePendingTasks = [];
 var taskOldestFirst = false;
@@ -59,6 +65,9 @@ function isImeComposing(event) {
 function bindTextInputIme(target) {
   if (!isTextEditingTarget(target) || target.getAttribute("data-ime-bound") === "true") return;
   target.setAttribute("data-ime-bound", "true");
+  if (imeGuard) {
+    try { imeGuard.bind(target); } catch (error) {}
+  }
   target.addEventListener("compositionstart", function (event) {
     imeCompositionActive = true;
     event.stopPropagation();
@@ -85,6 +94,10 @@ function bindTextInputIme(target) {
 }
 
 function enableTextInputIme() {
+  if (!imeGuard && typeof AIGCImeGuard !== "undefined") {
+    try { imeGuard = AIGCImeGuard.create({ window: window, document: document }); } catch (error) { imeGuard = null; }
+  }
+  window.addEventListener("blur", function () { imeCompositionActive = false; });
   var fields = document.querySelectorAll("input, textarea, [contenteditable='true']");
   Array.prototype.forEach.call(fields, bindTextInputIme);
   document.addEventListener("focusin", function (event) {
@@ -453,6 +466,7 @@ function pendingTaskPathMap() {
     protect(task.cleanupPath);
     protect(task.croppedPath);
     protect(context.imagePath);
+    protect(context.alignPath);
     protect(context.uploadPath);
     protect(context.selectionMaskPath);
     protect(exportInfo.imagePath);
@@ -483,7 +497,10 @@ function saveSettings(saveConnection) {
     prompt: getElement("prompt").value,
     cleanupText: false,
     watermarkMargin: getElement("watermarkMargin").checked,
-    watermarkAxis: getElement("watermarkAxis").value
+    aboveSelectedLayer: getElement("aboveSelectedLayer").checked,
+    watermarkAxis: getElement("watermarkAxis").value,
+    parametersOpen: getElement("parametersBox").open,
+    favoritesDir: favoritesDirSetting
   }, STORAGE_KEY);
 }
 
@@ -497,6 +514,10 @@ function watermarkMargin() {
 function setConnectionPanelOpen(open) {
   getElement("connectionOverlay").hidden = !open;
   getElement("connectionSettingsButton").setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    getElement("favoritesDir").value = favoritesDir();
+    getElement("favoritesDirStatus").hidden = true;
+  }
   if (open) getElement("platformUrl").focus();
   else getElement("connectionSettingsButton").focus();
 }
@@ -604,7 +625,7 @@ function getBackgroundBridge() {
       onReady: function () { if (!recoveryClosing && gatewayClient) resumePendingTasks(gatewayClient, true); } });
     return backgroundBridge;
   } catch (error) {
-    if (error.code === "ENOENT") error = new Error("后台助手安装不完整，请完整解压并运行 0.5.31 安装脚本；不会切换文档回贴。");
+    if (error.code === "ENOENT") error = new Error("后台助手安装不完整，请完整解压并运行 0.5.39 安装脚本；不会切换文档回贴。");
     error.backgroundUnavailable = true;
     throw error;
   }
@@ -634,7 +655,9 @@ function renderReturnPixels(filePath, target, mode) {
 }
 
 function exportCapturedSelection(layerName, reservationId) {
-  return exportPixelSubmission({ selection: true, reservation: { name: layerName, id: reservationId } });
+  var reservation = { name: layerName, id: reservationId };
+  try { if (getElement("aboveSelectedLayer").checked) reservation.aboveSelected = true; } catch (error) {}
+  return exportPixelSubmission({ selection: true, reservation: reservation });
 }
 
 function exportPixelSubmission(options) {
@@ -807,6 +830,7 @@ function renderSelectedModel() {
   panel.innerHTML = "";
   if (!model) {
     panel.hidden = true;
+    getElement("parametersBox").hidden = true;
     return;
   }
   model.parameters.forEach(function (parameter) {
@@ -816,6 +840,21 @@ function renderSelectedModel() {
     panel.appendChild(createParameterControl({ name: "AspectRatio", label: "画面比例", type: "select", options: [] }));
   }
   panel.hidden = false;
+  getElement("parametersBox").hidden = false;
+  updateParametersSummary();
+}
+
+function updateParametersSummary() {
+  var parts = [];
+  var controls = getElement("parametersPanel").querySelectorAll("[data-parameter-name]");
+  Array.prototype.forEach.call(controls, function (control) {
+    var text = "";
+    if (control.tagName === "SELECT") text = control.selectedIndex >= 0 ? control.options[control.selectedIndex].textContent : "";
+    else if (control.type === "checkbox") text = control.checked ? (control.parentNode.textContent || "").replace(/^\s+|\s+$/g, "") : "";
+    else text = control.value;
+    if (text) parts.push(text);
+  });
+  getElement("parametersSummary").textContent = parts.length ? "（" + parts.join(" · ") + "）" : "";
 }
 
 function readParameterValues() {
@@ -913,60 +952,87 @@ function waitForTask(client, traceId, startedAt, onProgress) {
   });
 }
 
-function moveReferenceImage(index, direction) {
-  var target = index + direction;
-  if (referenceLoading || index < 0 || target < 0 || index >= referenceImages.length || target >= referenceImages.length) return;
-  var item = referenceImages.splice(index, 1)[0];
-  referenceImages.splice(target, 0, item);
+function referenceRoom() {
+  return AIGCFavorites.referenceRoom(referenceImages.length, MAX_REFERENCE_TOTAL);
+}
+
+function referenceLimitMessage(extra) {
+  return "超出张数上限：最多 " + MAX_REFERENCE_TOTAL + " 张（含图1选区）" + (extra ? "，" + extra : "。");
+}
+
+function moveReferenceImage(from, to) {
+  if (referenceLoading || from === to || from < 0 || from >= referenceImages.length) return;
+  referenceImages = AIGCFavorites.moveItem(referenceImages, from, to);
   renderReferenceImages();
 }
 
 function removeReferenceImage(index) {
   if (referenceLoading || index < 0 || index >= referenceImages.length) return;
   referenceImages.splice(index, 1);
+  getElement("referenceStatus").hidden = true;
   renderReferenceImages();
 }
 
 function renderReferenceImages() {
   var list = getElement("referenceList");
+  var hint = getElement("referenceHint");
+  var full = referenceRoom() <= 0;
   list.innerHTML = "";
   list.hidden = !referenceImages.length;
-  getElement("referenceCount").textContent = "（" + (referenceImages.length + 1) + "张）";
+  getElement("referenceCount").textContent = "（" + (referenceImages.length + 1) + "/" + MAX_REFERENCE_TOTAL + "张）";
+  hint.textContent = full ? "已达 " + MAX_REFERENCE_TOTAL + " 张上限" : "Ctrl+V 添加 · 拖动排序";
+  hint.className = full ? "referenceLimit" : "";
   referenceImages.forEach(function (item, index) {
-    var row = document.createElement("div");
+    var tile = document.createElement("div");
     var image = document.createElement("img");
-    var caption = document.createElement("div");
-    var number = document.createElement("strong");
-    var name = document.createElement("span");
-    var actions = document.createElement("div");
-    row.className = "referenceItem";
+    var badge = document.createElement("span");
+    var remove = document.createElement("button");
+    tile.className = "referenceTile";
+    tile.draggable = !referenceLoading;
+    tile.title = "图" + (index + 2) + "：" + item.name + "（" + item.width + " × " + item.height + "）\n拖动调整顺序";
     image.src = item.preview;
     image.alt = "图" + (index + 2) + "：" + item.name;
-    caption.className = "referenceCaption";
-    number.textContent = "图" + (index + 2);
-    name.textContent = item.name;
-    name.title = item.name + "（" + item.width + " × " + item.height + "）";
-    caption.appendChild(number);
-    caption.appendChild(name);
-    actions.className = "referenceActions";
-    [
-      { text: "↑", title: "前移图" + (index + 2), disabled: index === 0, run: function () { moveReferenceImage(index, -1); } },
-      { text: "↓", title: "后移图" + (index + 2), disabled: index === referenceImages.length - 1, run: function () { moveReferenceImage(index, 1); } },
-      { text: "×", title: "移除图" + (index + 2), run: function () { removeReferenceImage(index); } }
-    ].forEach(function (action) {
-      var button = document.createElement("button");
-      button.type = "button";
-      button.textContent = action.text;
-      button.title = action.title;
-      button.setAttribute("aria-label", action.title);
-      button.disabled = referenceLoading || !!action.disabled;
-      button.addEventListener("click", action.run);
-      actions.appendChild(button);
+    image.draggable = false;
+    badge.className = "referenceBadge";
+    badge.textContent = "图" + (index + 2);
+    remove.type = "button";
+    remove.className = "referenceRemove";
+    remove.textContent = "×";
+    remove.title = "移除图" + (index + 2);
+    remove.setAttribute("aria-label", remove.title);
+    remove.disabled = referenceLoading;
+    remove.addEventListener("click", function () { removeReferenceImage(index); });
+    tile.addEventListener("dragstart", function (event) {
+      referenceDragIndex = index;
+      tile.classList.add("dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        try { event.dataTransfer.setData("text/plain", "aigc-reference-" + index); } catch (error) {}
+      }
     });
-    row.appendChild(image);
-    row.appendChild(caption);
-    row.appendChild(actions);
-    list.appendChild(row);
+    tile.addEventListener("dragend", function () {
+      referenceDragIndex = -1;
+      Array.prototype.forEach.call(list.children, function (child) { child.classList.remove("dragging", "dropTarget"); });
+    });
+    tile.addEventListener("dragover", function (event) {
+      if (referenceDragIndex < 0) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      tile.classList.add("dropTarget");
+    });
+    tile.addEventListener("dragleave", function () { tile.classList.remove("dropTarget"); });
+    tile.addEventListener("drop", function (event) {
+      if (referenceDragIndex < 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      var from = referenceDragIndex;
+      referenceDragIndex = -1;
+      moveReferenceImage(from, index);
+    });
+    tile.appendChild(image);
+    tile.appendChild(badge);
+    tile.appendChild(remove);
+    list.appendChild(tile);
   });
 }
 
@@ -1013,6 +1079,15 @@ function addReferenceFiles(fileList) {
   var files = Array.prototype.slice.call(fileList || []);
   if (referenceLoading || !files.length) return Promise.resolve();
   var errors = [];
+  var room = referenceRoom();
+  if (files.length > room) {
+    errors.push(referenceLimitMessage(room ? "已忽略多出的 " + (files.length - room) + " 张。" : "请先移除部分参考图。"));
+    files = files.slice(0, room);
+  }
+  if (!files.length) {
+    setStatus(errors.join("\n"), "error", "referenceStatus");
+    return Promise.resolve();
+  }
   referenceLoading = true;
   updateControls();
   renderReferenceImages();
@@ -1021,6 +1096,7 @@ function addReferenceFiles(fileList) {
   files.forEach(function (file) {
     chain = chain.then(function () {
       return readReferenceFile(file).then(function (item) {
+        if (referenceRoom() <= 0) throw new Error(referenceLimitMessage());
         var totalBytes = referenceImages.reduce(function (total, reference) { return total + reference.buffer.length; }, item.buffer.length);
         if (totalBytes > 64 * 1024 * 1024) throw new Error(file.name + "：参考图总大小超过 64 MB，请移除部分图片。");
         referenceImages.push(item);
@@ -1090,6 +1166,284 @@ function bindReferencePaste() {
     event.preventDefault();
     return addReferenceFiles(files);
   });
+  region.addEventListener("dragover", function (event) {
+    if (referenceDragIndex >= 0 || !event.dataTransfer || Array.prototype.indexOf.call(event.dataTransfer.types || [], "Files") < 0) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+  region.addEventListener("drop", function (event) {
+    if (referenceDragIndex >= 0 || !event.dataTransfer || !event.dataTransfer.files || !event.dataTransfer.files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!connected) return;
+    addReferenceFiles(Array.prototype.filter.call(event.dataTransfer.files, function (file) { return /^image\//i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name); }));
+  });
+  function isFileDrag(event) {
+    return !!(event.dataTransfer && Array.prototype.indexOf.call(event.dataTransfer.types || [], "Files") >= 0);
+  }
+  document.addEventListener("dragover", function (event) { if (isFileDrag(event)) event.preventDefault(); });
+  document.addEventListener("drop", function (event) { if (isFileDrag(event)) event.preventDefault(); });
+}
+
+function defaultFavoritesDir() {
+  var home = os.homedir();
+  var documents = path.join(home, "Documents");
+  try { if (!fs.existsSync(documents)) documents = home; } catch (error) { documents = home; }
+  return path.join(documents, "AIGC选区提交收藏夹");
+}
+
+function favoritesDir() {
+  return favoritesDirSetting || defaultFavoritesDir();
+}
+
+function getFavoritesStore() {
+  var dir = favoritesDir();
+  if (!favoritesStoreCache || favoritesStoreCache.dir !== dir) favoritesStoreCache = AIGCFavorites.createStore(dir, { fs: fs, path: path });
+  return favoritesStoreCache;
+}
+
+function setFavoritesNotice(message, kind) {
+  var notice = getElement("favoritesNotice");
+  notice.hidden = !message;
+  notice.textContent = message || "";
+  notice.className = "status" + (kind ? " " + kind : "");
+}
+
+function setFavoritesOpen(open) {
+  getElement("favoritesOverlay").hidden = !open;
+  getElement("favoritesButton").setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    setFavoritesNotice("");
+    renderFavorites();
+  }
+}
+
+function favoriteFileUrl(filePath) {
+  return "file:///" + encodeURI(filePath.replace(/\\/g, "/")).replace(/#/g, "%23").replace(/\?/g, "%3F");
+}
+
+function dataUrlBuffer(dataUrl) {
+  var text = String(dataUrl || "");
+  var comma = text.indexOf(",");
+  return comma > 0 && /;base64$/i.test(text.slice(0, comma)) ? Buffer.from(text.slice(comma + 1), "base64") : null;
+}
+
+function runFavoriteAction(action) {
+  try {
+    action(getFavoritesStore());
+  } catch (error) {
+    setFavoritesNotice(safeError(error), "error");
+  }
+  renderFavorites();
+}
+
+function renderFavorites() {
+  var list = getElement("favoritesList");
+  var items;
+  list.innerHTML = "";
+  try { items = getFavoritesStore().list(); }
+  catch (error) { setFavoritesNotice(safeError(error), "error"); return; }
+  if (!items.length) {
+    var empty = document.createElement("p");
+    empty.textContent = "还没有收藏。填好提示词和参考图后点上方按钮收藏。";
+    list.appendChild(empty);
+    return;
+  }
+  items.forEach(function (item, index) {
+    var card = document.createElement("div");
+    var head = document.createElement("div");
+    var handle = document.createElement("span");
+    var name = document.createElement("input");
+    var thumbs = document.createElement("div");
+    var promptText = document.createElement("div");
+    var actions = document.createElement("div");
+    card.className = "favoriteCard";
+    head.className = "favoriteHead";
+    handle.className = "favoriteHandle";
+    handle.textContent = "⋮⋮";
+    handle.title = "拖动调整顺序";
+    handle.draggable = true;
+    name.type = "text";
+    name.className = "favoriteName";
+    name.value = item.name;
+    name.title = "点击修改名称";
+    name.addEventListener("change", function () {
+      var value = name.value;
+      runFavoriteAction(function (store) { store.rename(item.id, value); });
+    });
+    name.addEventListener("keydown", function (event) { if (event.key === "Enter" && !isImeComposing(event)) name.blur(); });
+    head.appendChild(handle);
+    head.appendChild(name);
+    thumbs.className = "favoriteThumbs";
+    item.images.forEach(function (image, number) {
+      var thumb = document.createElement("img");
+      thumb.src = favoriteFileUrl(getFavoritesStore().imagePath(image.thumb || image.file));
+      thumb.alt = "图" + (number + 2);
+      thumb.title = "图" + (number + 2) + "：" + image.name;
+      thumb.draggable = false;
+      thumbs.appendChild(thumb);
+    });
+    thumbs.hidden = !item.images.length;
+    promptText.className = "favoritePrompt";
+    promptText.textContent = item.prompt || "（无提示词）";
+    promptText.title = item.prompt;
+    actions.className = "taskToolbar favoriteActions";
+    [
+      { text: "使用", title: "填充这条收藏的提示词和参考图", primary: true, run: function () { applyFavorite(item.id); } },
+      { text: "↑", title: "上移", disabled: index === 0, run: function () { runFavoriteAction(function (store) { store.move(item.id, index - 1); }); } },
+      { text: "↓", title: "下移", disabled: index === items.length - 1, run: function () { runFavoriteAction(function (store) { store.move(item.id, index + 1); }); } },
+      { text: "复制", title: "复制一份", run: function () { runFavoriteAction(function (store) { store.duplicate(item.id); }); } },
+      { text: "删除", title: "删除这条收藏", run: function () {
+        if (window.confirm("删除收藏「" + item.name + "」？")) runFavoriteAction(function (store) { store.remove(item.id); });
+      } }
+    ].forEach(function (action) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = action.primary ? "compact" : "secondary compact";
+      button.textContent = action.text;
+      button.title = action.title;
+      button.disabled = !!action.disabled;
+      button.addEventListener("click", action.run);
+      actions.appendChild(button);
+    });
+    handle.addEventListener("dragstart", function (event) {
+      favoriteDragId = item.id;
+      card.classList.add("dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        try { event.dataTransfer.setData("text/plain", "aigc-favorite"); event.dataTransfer.setDragImage(card, 12, 12); } catch (error) {}
+      }
+    });
+    handle.addEventListener("dragend", function () {
+      favoriteDragId = null;
+      Array.prototype.forEach.call(list.children, function (child) { child.classList.remove("dragging", "dropTarget"); });
+    });
+    card.addEventListener("dragover", function (event) {
+      if (!favoriteDragId) return;
+      event.preventDefault();
+      card.classList.add("dropTarget");
+    });
+    card.addEventListener("dragleave", function () { card.classList.remove("dropTarget"); });
+    card.addEventListener("drop", function (event) {
+      if (!favoriteDragId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      var dragged = favoriteDragId;
+      favoriteDragId = null;
+      if (dragged !== item.id) runFavoriteAction(function (store) { store.move(dragged, index); });
+    });
+    card.appendChild(head);
+    card.appendChild(thumbs);
+    card.appendChild(promptText);
+    card.appendChild(actions);
+    list.appendChild(card);
+  });
+}
+
+function saveFavorite() {
+  var prompt = getElement("prompt").value;
+  if (referenceLoading) { setFavoritesNotice("参考图仍在读取，请稍后再收藏。", "error"); return; }
+  if (!prompt.replace(/\s+/g, "") && !referenceImages.length) { setFavoritesNotice("提示词和参考图都是空的，没有可收藏的内容。", "error"); return; }
+  try {
+    var store = getFavoritesStore();
+    store.ensure();
+    var item = store.add({
+      prompt: prompt,
+      images: referenceImages.map(function (reference) {
+        return { name: reference.name, buffer: reference.buffer, width: reference.width, height: reference.height, previewBuffer: dataUrlBuffer(reference.preview) };
+      })
+    });
+    setFavoritesNotice("已收藏「" + item.name + "」。", "success");
+  } catch (error) {
+    setFavoritesNotice(safeError(error), "error");
+  }
+  renderFavorites();
+}
+
+function applyFavorite(id) {
+  if (referenceLoading) { setFavoritesNotice("参考图仍在读取，请稍后再使用收藏。", "error"); return; }
+  var data;
+  try { data = getFavoritesStore().readImages(id); }
+  catch (error) { setFavoritesNotice(safeError(error), "error"); return; }
+  var warnings = [];
+  if (data.item.prompt) getElement("prompt").value = data.item.prompt;
+  if (data.item.images.length) {
+    var images = data.images;
+    if (images.length > MAX_REFERENCE_TOTAL - 1) {
+      warnings.push(referenceLimitMessage("只填充了前 " + (MAX_REFERENCE_TOTAL - 1) + " 张。"));
+      images = images.slice(0, MAX_REFERENCE_TOTAL - 1);
+    }
+    if (data.missing) warnings.push(data.missing + " 张收藏图片文件丢失，已跳过。");
+    referenceImages = images.map(function (image) {
+      return {
+        name: image.name, buffer: image.buffer, width: image.width, height: image.height,
+        preview: "data:image/png;base64," + (image.thumbBuffer || image.buffer).toString("base64")
+      };
+    });
+    renderReferenceImages();
+  }
+  try { saveSettings(); } catch (error) {}
+  if (warnings.length) setStatus(warnings.join("\n"), "error", "referenceStatus");
+  else getElement("referenceStatus").hidden = true;
+  setFavoritesOpen(false);
+  setStatus("已填充收藏「" + data.item.name + "」。", "success");
+}
+
+function setFavoritesDirStatus(message, kind) {
+  setStatus(message, kind, "favoritesDirStatus");
+}
+
+function setFavoritesDir(value) {
+  var text = String(value || "").replace(/^\s+|\s+$/g, "").replace(/^"(.*)"$/, "$1");
+  var target = text ? path.resolve(text) : defaultFavoritesDir();
+  if (target === favoritesDir()) {
+    getElement("favoritesDir").value = target;
+    return;
+  }
+  try {
+    var nextStore = AIGCFavorites.createStore(target, { fs: fs, path: path });
+    var existing = nextStore.list();
+    nextStore.ensure();
+    var current = [];
+    try { current = getFavoritesStore().list(); } catch (error) { current = []; }
+    if (current.length && !existing.length &&
+      window.confirm("把现有 " + current.length + " 条收藏复制到新位置？\n选「取消」则新位置从空收藏夹开始，旧文件保留不动。")) {
+      getFavoritesStore().copyTo(target);
+    }
+    favoritesDirSetting = target === defaultFavoritesDir() ? "" : target;
+    favoritesStoreCache = null;
+    saveSettings();
+    setFavoritesDirStatus("收藏夹位置已改为：" + target, "success");
+  } catch (error) {
+    setFavoritesDirStatus("无法使用该文件夹：" + safeError(error), "error");
+  }
+  getElement("favoritesDir").value = favoritesDir();
+}
+
+function browseFavoritesDir() {
+  var result = null;
+  try {
+    if (window.cep && window.cep.fs && window.cep.fs.showOpenDialog) {
+      result = window.cep.fs.showOpenDialog(false, true, "选择收藏夹文件夹", favoritesDir());
+    }
+  } catch (error) { result = null; }
+  if (result && !result.err && result.data && result.data.length) {
+    setFavoritesDir(result.data[0]);
+    return;
+  }
+  if (!result) {
+    getElement("favoritesDir").focus();
+    setFavoritesDirStatus("请直接粘贴文件夹路径后按回车。", "");
+  }
+}
+
+function openFavoritesDir() {
+  try {
+    getFavoritesStore().ensure();
+    require("child_process").spawn("explorer.exe", [favoritesDir()], { detached: true, stdio: "ignore" }).unref();
+  } catch (error) {
+    setFavoritesDirStatus(safeError(error), "error");
+  }
 }
 
 function prepareExportedImage(exported) {
@@ -1170,20 +1524,65 @@ function writeFramedImage(inputPath, outputPath, frame) {
   });
 }
 
-function restoreSelectionFrame(inputPath, outputPath, frame) {
-  if (!frame) return Promise.resolve(inputPath);
+function restoreSelectionFrame(inputPath, outputPath, frame, target) {
+  var targetWidth = Math.round(Number(target && target.width));
+  var targetHeight = Math.round(Number(target && target.height));
+  var exact = targetWidth > 0 && targetHeight > 0;
+  if (!frame && !exact) return Promise.resolve(inputPath);
   return loadImageElement(inputPath).then(function (image) {
-    var crop = AIGCSelectionFrame.crop(frame, image.width, image.height);
-    if (frame.padded) crop = AIGCSelectionFrame.snapInside(crop);
+    var crop = frame ? AIGCSelectionFrame.crop(frame, image.width, image.height) : { left: 0, top: 0, width: image.width, height: image.height };
+    if (!frame && (image.width === targetWidth && image.height === targetHeight ||
+        Math.abs(Math.log((image.width / image.height) / (targetWidth / targetHeight))) > 0.02)) return inputPath;
     var canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(crop.width));
-    canvas.height = Math.max(1, Math.round(crop.height));
+    canvas.width = exact ? targetWidth : Math.max(1, Math.round(frame.contentWidth));
+    canvas.height = exact ? targetHeight : Math.max(1, Math.round(frame.contentHeight));
     var drawing = canvas.getContext("2d");
     drawing.imageSmoothingQuality = "high";
-    var scale = Math.max(canvas.width / crop.width, canvas.height / crop.height);
-    drawing.drawImage(image, crop.left, crop.top, crop.width, crop.height,
-      (canvas.width - crop.width * scale) / 2, (canvas.height - crop.height * scale) / 2, crop.width * scale, crop.height * scale);
+    drawing.drawImage(image, crop.left, crop.top, crop.width, crop.height, 0, 0, canvas.width, canvas.height);
     return writeCanvasPng(canvas, outputPath);
+  });
+}
+
+function writeAlignReference(context) {
+  if (!context || !context.imagePath) return Promise.resolve();
+  var outputPath = context.imagePath.replace(/\.png$/i, "-align.png");
+  if (outputPath === context.imagePath) return Promise.resolve();
+  return loadImageElement(context.imagePath).then(function (image) {
+    var scale = Math.min(1, 1024 / Math.max(image.width, image.height));
+    var canvas = canvasFromImage(image, Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
+    context.alignPath = writeCanvasPng(canvas, outputPath);
+  }).catch(function () {});
+}
+
+function alignResultToSubmission(result, context) {
+  if (!result || !result.path || !context || !context.alignPath || !fs.existsSync(context.alignPath) || typeof AIGCImageAlign === "undefined") {
+    return Promise.resolve(result);
+  }
+  return Promise.all([loadImageElement(context.alignPath), loadImageElement(result.path)]).then(function (images) {
+    var reference = images[0];
+    var image = images[1];
+    var width = reference.width;
+    var height = reference.height;
+    if (Math.abs(Math.log((image.width / image.height) / (width / height))) > 0.02) return result;
+    var refData = canvasFromImage(reference, width, height).getContext("2d").getImageData(0, 0, width, height).data;
+    var curData = canvasFromImage(image, width, height).getContext("2d").getImageData(0, 0, width, height).data;
+    var current = AIGCImageAlign.toGray(curData, width, height);
+    if (!current.opaque) return result;
+    var estimate = AIGCImageAlign.estimate(AIGCImageAlign.toGray(refData, width, height), current);
+    if (!AIGCImageAlign.accept(estimate, image.width, image.height)) return result;
+    var place = AIGCImageAlign.placement(estimate, image.width, image.height);
+    var canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    var drawing = canvas.getContext("2d");
+    drawing.imageSmoothingQuality = "high";
+    drawing.drawImage(image, 0, 0, image.width, image.height);
+    drawing.drawImage(image, place.left, place.top, place.width, place.height);
+    var outputPath = result.path.replace(/\.png$/i, "") + "-aligned.png";
+    return { path: writeCanvasPng(canvas, outputPath), healRegions: result.healRegions || [], warning: result.warning,
+      aligned: { x: Math.round(estimate.dx * image.width * 10) / 10, y: Math.round(estimate.dy * image.height * 10) / 10 } };
+  }).catch(function () {
+    return result;
   });
 }
 
@@ -1278,7 +1677,7 @@ function processSelectionPendingTask(task, client, report) {
     if (task.stage !== "downloaded") return;
     croppedPath = task.croppedPath || path.join(os.tmpdir(), "aigc-result-crop-resume-" + Date.now() + ".png");
     task.croppedPath = croppedPath;
-    return restoreSelectionFrame(downloadedPath, croppedPath, context.generationFrame).then(function (restoredPath) {
+    return restoreSelectionFrame(downloadedPath, croppedPath, context.generationFrame, context.selection).then(function (restoredPath) {
       resultPath = restoredPath;
       task.resultPath = restoredPath;
       persist("restored");
@@ -1309,9 +1708,13 @@ function processSelectionPendingTask(task, client, report) {
     report("正在放回原选区…", "working");
     persist("placing");
     var fittedPath = "";
+    var alignedPath = "";
     var fittedResult;
     var placeStartedAt = Date.now();
-    return fitResultToSelection(result, context.selection).then(function (fitted) {
+    return alignResultToSubmission(result, context).then(function (aligned) {
+      if (aligned.path !== result.path) alignedPath = aligned.path;
+      return fitResultToSelection(aligned, context.selection);
+    }).then(function (fitted) {
       fittedResult = fitted;
       if (fitted.path !== result.path) fittedPath = fitted.path;
       return evalHost("placeResult", [fitted.path, context.selection, context.selectionChannelName, context.documentId, fitted.healRegions || [],
@@ -1325,6 +1728,8 @@ function processSelectionPendingTask(task, client, report) {
       return cleanupAfterReturn(task.cleanupText, fittedResult, context, task.id, placed, 'cover').then(function (cleanupWarnings) {
         warnings = warnings.concat(cleanupWarnings);
         removeFile(fittedPath);
+        removeFile(alignedPath);
+        removeFile(context.alignPath);
         removeFile(result.path);
         removeFile(task.resultPath);
         removeFile(task.downloadedPath);
@@ -1343,6 +1748,7 @@ function processSelectionPendingTask(task, client, report) {
       });
     }, function (error) {
       removeFile(fittedPath);
+      removeFile(alignedPath);
       throw error;
     });
   });
@@ -1549,6 +1955,7 @@ function resumePendingTasks(client, automatic, taskIds, localOnly) {
         removePendingTask(task.id);
         if (task.type === "selection" && task.context) {
           removeFile(task.context.selectionMaskPath);
+          removeFile(task.context.alignPath);
           return evalHost("discardSelection", [task.context.selectionChannelName, task.context.documentId]).catch(function () {}).then(function () {
             report(safeError(error), "error");
           });
@@ -1627,7 +2034,9 @@ function runGeneration() {
     context = exported;
     return prepareExportedImage(exported);
   }).then(function () {
-    return prepareSelectionUpload(context, model, parameters);
+    return writeAlignReference(context).then(function () {
+      return prepareSelectionUpload(context, model, parameters);
+    });
   }).then(function (uploadPath) {
     report("正在上传图1（PS 选区）…", "working");
     return client.uploadSelection(uploadPath);
@@ -1779,6 +2188,9 @@ function cutoutLayer(inputPath, outputPath, options) {
     context.putImageData(pixels, 0, 0);
     if (options.width && options.height && (canvas.width !== options.width || canvas.height !== options.height)) {
       var fit = AIGCLayerPlan.containGeometry(canvas.width, canvas.height, options.width, options.height);
+      if (Math.abs(Math.log((canvas.width / canvas.height) / (options.width / options.height))) <= 0.02) {
+        fit = { left: 0, top: 0, width: options.width, height: options.height };
+      }
       var fitted = document.createElement("canvas");
       fitted.width = options.width;
       fitted.height = options.height;
@@ -1989,15 +2401,44 @@ function reportLayerProgress(run) {
   var done = 0;
   var submitted = 0;
   var placedCount = 0;
+  var queuedCount = 0;
   var lines = [];
   run.jobs.forEach(function (job, index) {
     if (run.results[index]) done += 1;
     if (run.traces[index]) submitted += 1;
+    if (run.queued && run.queued[index]) queuedCount += 1;
     if (run.placed && run.placed[index]) placedCount += 1;
     if (run.failures[index]) lines.push(run.failures[index]);
   });
-  setLayerStatus("分层：已提交 " + submitted + "/" + total + "，已完成 " + done + "/" + total + "，已贴回 " + placedCount + "/" + total +
+  setLayerStatus("分层：已提交 " + submitted + "/" + total + (queuedCount ? "（平台并发已满，" + queuedCount + " 层排队中）" : "") +
+    "，已完成 " + done + "/" + total + "，已贴回 " + placedCount + "/" + total +
     (lines.length ? "\n失败：\n" + lines.join("\n") : ""), "working");
+}
+
+function isConcurrencyLimitError(error) {
+  return /并发.*(上限|限制)|concurren|too many (running|concurrent)/i.test(String(error && error.message || error || ""));
+}
+
+function createImageWhenSlotFree(run, index, options) {
+  var startedAt = Date.now();
+  function attempt() {
+    return run.client.createImage(options).catch(function (error) {
+      if (!isConcurrencyLimitError(error) || Date.now() - startedAt > POLL_TIMEOUT_MS) {
+        if (run.queued) delete run.queued[index];
+        throw error;
+      }
+      run.queued = run.queued || {};
+      run.queued[index] = true;
+      reportLayerProgress(run);
+      return new Promise(function (resolve) {
+        setTimeout(resolve, 8000 + Math.floor(Math.random() * 4000));
+      }).then(attempt);
+    }).then(function (traceId) {
+      if (run.queued) delete run.queued[index];
+      return traceId;
+    });
+  }
+  return attempt();
 }
 
 function layerReference(run, index) {
@@ -2047,7 +2488,7 @@ function processLayerJob(run, index) {
       var prompt = job.kind !== "background" && run.masks[job.name] ?
         AIGCLayerPlan.guidedPrompt(job.name, !!run.transparentSupported, run.userPrompt) : job.prompt;
       if (!run.targets[index] && run.sourceFrame) prompt += "\n保持图1整个画布比例与构图，四周灰色补边只用于比例适配，不要把画面内容移入或延伸到补边，不要缩放或重新居中。";
-      return run.client.createImage({
+      return createImageWhenSlotFree(run, index, {
         modelKey: run.modelKey,
         prompt: prompt,
         imageUrl: imageUrl,
@@ -2359,6 +2800,24 @@ window.addEventListener("load", function () {
   getElement("prompt").value = settings.prompt || "";
   getElement("watermarkMargin").checked = settings.watermarkMargin !== false;
   getElement("watermarkMargin").addEventListener("change", function () { saveSettings(); });
+  getElement("aboveSelectedLayer").checked = settings.aboveSelectedLayer === true;
+  favoritesDirSetting = typeof settings.favoritesDir === "string" ? settings.favoritesDir : "";
+  getElement("favoritesDir").value = favoritesDir();
+  getElement("parametersBox").open = settings.parametersOpen === true;
+  getElement("parametersBox").addEventListener("toggle", function () { try { saveSettings(); } catch (error) {} });
+  getElement("parametersPanel").addEventListener("change", updateParametersSummary);
+  getElement("favoritesDir").addEventListener("change", function () { setFavoritesDir(this.value); });
+  getElement("favoritesDir").addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !isImeComposing(event)) setFavoritesDir(this.value);
+  });
+  getElement("browseFavoritesDirButton").addEventListener("click", browseFavoritesDir);
+  getElement("openFavoritesDirButton").addEventListener("click", openFavoritesDir);
+  getElement("resetFavoritesDirButton").addEventListener("click", function () { setFavoritesDir(""); });
+  getElement("favoritesButton").addEventListener("click", function () { setFavoritesOpen(true); });
+  getElement("closeFavoritesButton").addEventListener("click", function () { setFavoritesOpen(false); });
+  getElement("favoritesOverlay").addEventListener("click", function (event) { if (event.target === this) setFavoritesOpen(false); });
+  getElement("saveFavoriteButton").addEventListener("click", saveFavorite);
+  getElement("aboveSelectedLayer").addEventListener("change", function () { saveSettings(); });
   getElement("watermarkAxis").value = settings.watermarkAxis === "horizontal" ? "horizontal" : "vertical";
   getElement("watermarkAxis").addEventListener("change", function () { saveSettings(); });
   setConnected(false);
@@ -2381,11 +2840,15 @@ window.addEventListener("load", function () {
     if (isImeComposing(event) || isTextEditingTarget(event.target)) return;
     if (event.key === "Escape" && !getElement("connectionOverlay").hidden) setConnectionPanelOpen(false);
     if (event.key === "Escape" && !getElement("taskProgressOverlay").hidden) setTaskPanelOpen(false);
+    if (event.key === "Escape" && !getElement("favoritesOverlay").hidden) setFavoritesOpen(false);
   });
   getElement("submitButton").addEventListener("click", runGeneration);
   renderReferenceImages();
   bindReferencePaste();
-  getElement("addReferenceButton").addEventListener("click", function () { getElement("referenceFileInput").click(); });
+  getElement("addReferenceButton").addEventListener("click", function () {
+    if (referenceRoom() <= 0) { setStatus(referenceLimitMessage("请先移除部分参考图。"), "error", "referenceStatus"); return; }
+    getElement("referenceFileInput").click();
+  });
   getElement("referenceFileInput").addEventListener("change", function () {
     var files = Array.prototype.slice.call(this.files || []);
     this.value = "";

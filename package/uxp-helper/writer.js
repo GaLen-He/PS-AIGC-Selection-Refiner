@@ -73,7 +73,7 @@ function createWriter(photoshop, readAsset, sessionId) {
     }
     if (destination.parent.id !== slot.parentId ||
       (slot.groupId && slot.groupId !== destination.parent.id) ||
-      (!slot.groupId && job.artboard && destination.parent.id !== job.artboard.id)) {
+      (!slot.groupId && !slot.anchored && job.artboard && destination.parent.id !== job.artboard.id)) {
       validationFailure('提交时预建的目标图层已被移动，PNG 已保留；放回原图层组后可重试。');
     }
     if (slot.groupId) {

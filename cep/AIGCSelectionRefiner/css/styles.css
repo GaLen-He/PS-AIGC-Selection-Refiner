@@ -134,6 +134,18 @@ p {
   width: auto;
 }
 
+.checkboxRow {
+  display: flex;
+  gap: 12px;
+}
+
+.checkboxRow .checkboxField {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 6px;
+  white-space: nowrap;
+}
+
 .card {
   border: 1px solid #444;
   border-radius: 9px;
@@ -413,3 +425,29 @@ button.tool.wide {
 .taskError { color: #e4af8b; white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0 8px; }
 @keyframes taskPulse { 50% { opacity: .4; } }
 @media (prefers-reduced-motion: reduce) { .taskStepBar .current { animation: none; } }
+
+.parametersBox summary span { color: #a7a7a7; font-weight: 400; }
+.parametersBox .parameters { border: 0; padding: 0; }
+.referenceButtons { display: flex; gap: 4px; }
+.referenceLimit { color: #ff9a9a !important; }
+.referenceList { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 6px; max-height: 140px; }
+.referenceTile { position: relative; aspect-ratio: 1 / 1; min-width: 0; background: #202020; border: 1px solid #444; border-radius: 4px; overflow: hidden; cursor: grab; }
+.referenceTile img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.referenceTile.dragging { opacity: .4; }
+.referenceTile.dropTarget { border-color: #1473e6; box-shadow: 0 0 0 1px #1473e6 inset; }
+.referenceBadge { position: absolute; left: 2px; bottom: 2px; padding: 0 3px; border-radius: 2px; background: rgba(0, 0, 0, .7); font-size: 10px; color: #eee; pointer-events: none; }
+.referenceRemove { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; padding: 0; border-radius: 2px; background: rgba(0, 0, 0, .7); font-size: 11px; line-height: 16px; display: none; }
+.referenceTile:hover .referenceRemove, .referenceRemove:focus { display: block; }
+.settingsSection { margin: 4px 0 0; font-size: 12px; color: #d8d8d8; }
+.settingsButtons { display: flex; flex-wrap: wrap; gap: 6px; }
+.connectionCard #favoritesDir { font-size: 11px; }
+.favoriteCard { padding: 8px; margin-bottom: 6px; background: #303030; border: 1px solid #494949; border-radius: 5px; font-size: 12px; }
+.favoriteCard.dragging { opacity: .4; }
+.favoriteCard.dropTarget { border-color: #1473e6; }
+.favoriteHead { display: flex; align-items: center; gap: 6px; }
+.favoriteHandle { cursor: grab; color: #8a8a8a; user-select: none; }
+.favoriteName { padding: 4px 6px; border-radius: 3px; background: #262626; }
+.favoriteThumbs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.favoriteThumbs img { width: 36px; height: 36px; object-fit: contain; background: #202020; border: 1px solid #444; border-radius: 3px; }
+.favoritePrompt { margin-top: 6px; color: #bcbcbc; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.favoriteActions { margin: 6px 0 0; }

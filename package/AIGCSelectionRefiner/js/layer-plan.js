@@ -30,7 +30,7 @@
       seen[name] = true;
       return true;
     });
-    if (layers.length > 8) layers = layers.slice(0, 8);
+    if (layers.length > 20) layers = layers.slice(0, 20);
     return layers;
   }
 
@@ -42,7 +42,7 @@
     var jobs = [];
     var index;
 
-    for (index = names.length - 1; index >= 0; index -= 1) {
+    for (index = 0; index < names.length; index += 1) {
       var name = names[index];
       var others = names.filter(function (item, otherIndex) {
         return otherIndex !== index && otherIndex !== backgroundIndex;

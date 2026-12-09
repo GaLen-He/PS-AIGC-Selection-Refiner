@@ -540,22 +540,45 @@ var AIGCSelectionRefiner = AIGCSelectionRefiner || {};
       }
       var names = job.reservation.names || [job.reservation.name];
       var slots = [];
+      var anchor = !job.reservation.names && job.anchor ? job.anchor : null;
       for (var index = names.length - 1; index >= 0; index -= 1) {
         var layer = parent.artLayers.add();
         layer.name = names[index];
+        var slotParentId = group ? layerIdentity(group) : job.parentId;
+        if (anchor) {
+          try {
+            layer.move(anchor, ElementPlacement.PLACEBEFORE);
+            var owner = layer.parent;
+            slotParentId = owner && owner.typename !== "Document" ? layerIdentity(owner) : job.documentId;
+          } catch (anchorError) {}
+        }
         job.document.activeLayer = layer;
         if (!job.reservation.names) makeRevealSelectionMask();
         var identity = layerIdentity(layer);
         if (!(identity > 0)) throw new Error("无法保存目标图层标识，未提交生图。");
-        slots.unshift({ layerId: identity, parentId: group ? layerIdentity(group) : job.parentId,
+        var slot = { layerId: identity, parentId: slotParentId,
           groupId: group ? layerIdentity(group) : null, name: layer.name,
-          reservationId: job.reservation.id, maskPrepared: !job.reservation.names });
+          reservationId: job.reservation.id, maskPrepared: !job.reservation.names };
+        if (slotParentId !== job.parentId) slot.anchored = true;
+        slots.unshift(slot);
       }
       if (job.channels) { try { job.document.activeChannels = job.channels; } catch (channelRestoreError) {} }
       restoreSelectedLayers(job.selected);
       job.slot = job.reservation.names ? { slots: slots } : slots[0];
     } catch (error) { job.error = error; }
   };
+
+  function selectionAnchor(document, parent) {
+    try {
+      var anchor = document.activeLayer;
+      if (!anchor || isArtboard(anchor)) return null;
+      if (parent === document) return anchor;
+      for (var walk = anchor.parent; walk && walk.typename !== "Document"; walk = walk.parent) {
+        if (layerIdentity(walk) === layerIdentity(parent)) return anchor;
+      }
+    } catch (error) {}
+    return null;
+  }
 
   function reserveNativeSelection(document, artboard, reservation) {
     if (!reservation || !/^[a-f0-9]{32}$/.test(reservation.id) ||
@@ -577,10 +600,13 @@ var AIGCSelectionRefiner = AIGCSelectionRefiner || {};
     var parent = artboard ? findArtboard(document, artboard) : document;
     if (!parent || (artboard && layerIdentity(parent) !== artboard.id)) throw new Error("提交任务的原画板不存在。");
     var selected = selectedLayerIdentities(document);
+    var anchor = reservation.aboveSelected && !reservation.names && selected.length ? selectionAnchor(document, parent) : null;
     var channels = null;
     try { channels = document.activeChannels; } catch (channelReadError) {}
     var savedState = document.activeHistoryState;
-    var job = { document: document, parent: parent, parentId: artboard ? artboard.id : activeDocumentId(),
+    var documentIdentity = activeDocumentId();
+    var job = { document: document, parent: parent, parentId: artboard ? artboard.id : documentIdentity,
+      documentId: documentIdentity, anchor: anchor,
       reservation: reservation, selected: selected, channels: channels };
     try {
       pendingReservation = job;
